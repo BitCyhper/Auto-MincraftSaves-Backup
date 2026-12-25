@@ -1,0 +1,9 @@
+# Private settings
+.env
+.env.*
+!.env.example
+
+# Your worlds and logs
+saves.git/
+backup.log
+*.zip
