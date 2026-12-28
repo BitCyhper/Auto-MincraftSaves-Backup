@@ -28,11 +28,11 @@ With Minecraft closed, unzip it into `%APPDATA%\.minecraft\saves`. Rename or mov
 
 ## Push to GitHub
 
-Set `REMOTE_URL` in `.env` to a private, empty GitHub repository, then run `Install.cmd` again and sign in if asked. Every backup is then pushed to its `main` branch. If a push fails (for example, you're offline), the backup stays on this PC and goes up with the next one.
+Set `REMOTE_URL` in `.env` to a private, empty GitHub repository, then run `Install.cmd` again and sign in if asked. Every backup is then pushed to its `main` branch. If a push fails or is cut off (for example, you're offline or you close the laptop), the backup stays on this PC. The script tries again every minute while it's running, and checks that GitHub is up to date each time you sign in to Windows.
 
 ### If a push fails
 
-The next backup tries again by itself, so you only need this if it keeps failing or you don't want to wait. Open a terminal in this folder and use the same repo link as in `.env`:
+The script keeps trying by itself, so you only need this if it keeps failing or you don't want to wait. Open a terminal in this folder and use the same repo link as in `.env`:
 
     git --git-dir=saves.git push https://github.com/your-name/minecraft-saves.git HEAD:refs/heads/main
 

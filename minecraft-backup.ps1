@@ -19,11 +19,13 @@ param(
     [string[]]$ProcessNames = @('javaw.exe', 'java.exe'),
     [string]$CommandLinePattern = 'net\.minecraft\.client|\.minecraft[\\/]',
     [int]$PollSeconds = 5,
-    [int]$PushRetrySeconds = 15
+    [int]$PushRetrySeconds = 15,
+    [int]$PendingPushSeconds = 60
 )
 
 $ErrorActionPreference = 'Stop'
 $LogFile = Join-Path $PSScriptRoot 'backup.log'
+$PushPending = $false
 
 function Write-Log([string]$Message) {
     $line = '{0:yyyy-MM-dd HH:mm:ss}  {1}' -f (Get-Date), $Message
@@ -99,6 +101,9 @@ function Initialize-Repo {
         'core.autocrlf'  = 'false'
         'core.longpaths' = 'true'
         'core.safecrlf'  = 'false'
+        # Give up on a push that has sent nothing for 10 minutes, so it can be retried.
+        'http.lowSpeedLimit' = '1'
+        'http.lowSpeedTime'  = '600'
         'core.hooksPath' = "$BackupRepo/hooks-disabled"
     }
     foreach ($key in $settings.Keys) { Invoke-Git @('config', $key, $settings[$key]) | Out-Null }
@@ -108,13 +113,36 @@ function Initialize-Repo {
         -Value '* -text -filter -ident -working-tree-encoding -export-ignore -export-subst'
 }
 
-function Push-Backup {
+function Test-RemoteUpToDate {
+    $local = "$(Invoke-Git @('rev-parse', 'HEAD'))".Trim()
+    foreach ($line in Invoke-Git @('ls-remote', $RemoteUrl, 'refs/heads/main')) {
+        if ($line -match '^([0-9a-f]{40,64})\s+refs/heads/main$') { return $Matches[1] -eq $local }
+    }
+    return $false
+}
+
+function Send-Backup {
+    Invoke-Git @('push', '--quiet', $RemoteUrl, 'HEAD:refs/heads/main') | Out-Null
+    $script:PushPending = $false
+    Write-Log 'Pushed to GitHub.'
+}
+
+function Push-Backup([switch]$CheckFirst) {
     if (-not $RemoteUrl) { return }
+    # Stays true until GitHub has everything, so Watch knows to keep trying.
     # A failed push never fails the backup: the next push sends everything missing.
+    $script:PushPending = $true
     foreach ($try in 1..3) {
         try {
-            Invoke-Git @('push', '--quiet', $RemoteUrl, 'HEAD:refs/heads/main') | Out-Null
-            Write-Log 'Pushed to GitHub.'
+            if ($CheckFirst) {
+                if (Test-RemoteUpToDate) {
+                    $script:PushPending = $false
+                    Write-Log 'GitHub is up to date.'
+                    return
+                }
+                Write-Log 'GitHub is missing backups. Pushing them now.'
+            }
+            Send-Backup
             return
         }
         catch {
@@ -122,7 +150,7 @@ function Push-Backup {
             if ($try -lt 3) { Start-Sleep -Seconds $PushRetrySeconds }
         }
     }
-    Write-Log 'Not pushed. The backup is safe on this PC and will be pushed next time.'
+    Write-Log 'Not pushed yet. The backup is safe on this PC and will be pushed when GitHub can be reached.'
 }
 
 function Backup-Saves {
@@ -149,7 +177,7 @@ function Backup-Saves {
 
         if (-not (Invoke-Git @('status', '--porcelain', '--untracked-files=no'))) {
             Write-Log 'No changes since the last backup.'
-            Push-Backup
+            Push-Backup -CheckFirst
             return
         }
         $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
@@ -189,14 +217,26 @@ function Watch-Minecraft {
     $env:GCM_INTERACTIVE = 'never'
 
     Write-Log 'Watching for Minecraft.'
-    # Start as "was running" so a session missed earlier is backed up on startup.
+    # Start as "was running" so the first pass backs up any session missed earlier
+    # and checks that GitHub has every backup.
     $wasRunning = $true
+    $nextPush = Get-Date
     while ($true) {
         try {
             $running = [bool](Get-MinecraftProcess)
             if ($running -and -not $wasRunning) { Write-Log 'Minecraft started.' }
-            if ($wasRunning -and -not $running) { Invoke-BackupWithRetry }
+            if ($wasRunning -and -not $running) {
+                Invoke-BackupWithRetry
+                $nextPush = (Get-Date).AddSeconds($PendingPushSeconds)
+            }
             $wasRunning = $running
+
+            # A push was cut off, for example by closing the laptop. Keep trying,
+            # without logging each failure, until it gets through.
+            if ($script:PushPending -and (Get-Date) -ge $nextPush) {
+                try { Send-Backup } catch { }
+                $nextPush = (Get-Date).AddSeconds($PendingPushSeconds)
+            }
         }
         catch { Write-Log "ERROR: $($_.Exception.Message)" }
         Start-Sleep -Seconds $PollSeconds
